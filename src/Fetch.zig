@@ -213,7 +213,7 @@ fn inspectPackage(
 
     const cache_path: ?[]u8 = if (operation == .fetch) try resolveGlobalCacheDir(allocator) else null;
     defer if (cache_path) |path| allocator.free(path);
-    const global_cache_directory: Directory = if (cache_path) |path| .{
+    var global_cache_directory: Directory = if (cache_path) |path| .{
         .handle = try fs.cwd().makeOpenPath(path, .{}),
         .path = path,
     } else .{
