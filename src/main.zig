@@ -45,7 +45,7 @@ pub fn main() !void {
         \\--sha <str>              The commit sha
         \\--ref <str>              The repository branch that triggered the snapshot
         \\--minify                 Minify the output
-        \\--scan                   Scan the given package
+        \\--scan                   Reserved for package scanning (unavailable)
         \\--components             Also scan for components
         \\
     );
@@ -94,13 +94,16 @@ pub fn main() !void {
             stderr,
         );
     } else if (res.args.scan != 0) {
-        try root.cmd.scan.cmdScan(
+        root.cmd.scan.cmdScan(
             allocator,
             arena,
             res.args,
             stdout,
             stderr,
-        );
+        ) catch |err| switch (err) {
+            error.ScanUnavailable => std.process.exit(1),
+            else => return err,
+        };
     } else {
         try stdout.print(help_text, .{});
         return;
@@ -129,7 +132,7 @@ const help_text =
     \\ --sbom                                      Generate a SBOM for a package
     \\ --inspect-build                             Inspect the components of the build script
     \\ --github-dependency                         Create a json object for the Github dependency API
-    \\ --scan                                      Scan the given package
+    \\ --scan                                      Reserved for package scanning (unavailable)
     \\
     \\Options:
     \\ -y                                          Accept all
