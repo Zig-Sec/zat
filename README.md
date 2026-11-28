@@ -8,6 +8,12 @@ After compiling run _zat -h_.
 
 ## Features
 
+### Local package hashing
+
+Run `zat --package-hash path/to/package` to print the Zig package hash of an unpacked directory.
+The command uses the manifest's inclusion rules without fetching dependencies, modifying the
+directory, or executing its build script.
+
 ### Dependency Graphs
 
 Use ZAT to create dependency graphs.

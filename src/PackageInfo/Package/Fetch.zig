@@ -544,7 +544,7 @@ fn runResource(
         // Empty directories have already been omitted by `unpackResource`.
         // Compute the package hash based on the remaining files in the temporary
         // directory.
-        f.computed_hash = try computeHash(f, pkg_path, filter);
+        f.computed_hash = try computeHash(f, pkg_path, filter, .fetch);
 
         break :blk if (unpack_result.root_dir.len > 0)
             try fs.path.join(arena, &.{ tmp_dir_sub_path, unpack_result.root_dir })
@@ -629,6 +629,18 @@ pub fn computedPackageHash(f: *const Fetch) Package.Hash {
     // In the future build.zig.zon fields will be added to allow overriding these values
     // for naked tarballs.
     return .init(f.computed_hash.digest, "N", "V", 0xffff, saturated_size);
+}
+
+/// Hash an unpacked directory without fetching packages or changing files.
+pub fn runLocalHash(f: *Fetch, path: []const u8) !void {
+    try f.error_bundle.init(f.arena.child_allocator);
+    var dir = try fs.cwd().openDir(path, .{ .iterate = true });
+    defer dir.close();
+
+    const pkg_path: Cache.Path = .{ .root_dir = .{ .handle = dir, .path = path }, .sub_path = "" };
+    try loadManifest(f, pkg_path);
+    const filter: Filter = .{ .include_paths = if (f.manifest) |manifest| manifest.paths else .{} };
+    f.computed_hash = try computeHash(f, pkg_path, filter, .read_only);
 }
 
 /// `computeHash` gets a free check for the existence of `build.zig`, but when
@@ -1461,12 +1473,11 @@ const ComputedHash = struct {
     total_size: u64,
 };
 
-/// Assumes that files not included in the package have already been filtered
-/// prior to calling this function. This ensures that files not protected by
-/// the hash are not present on the file system. Empty directories are *not
-/// hashed* and must not be present on the file system when calling this
-/// function.
-fn computeHash(f: *Fetch, pkg_path: Cache.Path, filter: Filter) RunError!ComputedHash {
+const HashMode = enum { fetch, read_only };
+
+/// Empty directories and files excluded by the manifest do not affect the hash.
+/// Only staged fetches remove excluded files or normalize executable modes.
+fn computeHash(f: *Fetch, pkg_path: Cache.Path, filter: Filter, mode: HashMode) RunError!ComputedHash {
     // All the path name strings need to be in memory for sorting.
     const arena = f.arena.allocator();
     const gpa = f.arena.child_allocator;
@@ -1511,6 +1522,7 @@ fn computeHash(f: *Fetch, pkg_path: Cache.Path, filter: Filter) RunError!Compute
 
             const entry_pkg_path = stripRoot(entry.path, pkg_path.sub_path);
             if (!filter.includePath(entry_pkg_path)) {
+                if (mode == .read_only) continue;
                 // Delete instead of including in hash calculation.
                 const fs_path = try arena.dupe(u8, entry.path);
 
@@ -1551,7 +1563,7 @@ fn computeHash(f: *Fetch, pkg_path: Cache.Path, filter: Filter) RunError!Compute
                 .failure = undefined, // to be populated by the worker
                 .size = undefined, // to be populated by the worker
             };
-            thread_pool.spawnWg(&wait_group, workerHashFile, .{ root_dir, hashed_file });
+            thread_pool.spawnWg(&wait_group, workerHashFile, .{ root_dir, hashed_file, mode });
             try all_files.append(hashed_file);
         }
     }
@@ -1641,15 +1653,15 @@ fn dumpHashInfo(all_files: []const *const HashedFile) !void {
     try w.flush();
 }
 
-fn workerHashFile(dir: fs.Dir, hashed_file: *HashedFile) void {
-    hashed_file.failure = hashFileFallible(dir, hashed_file);
+fn workerHashFile(dir: fs.Dir, hashed_file: *HashedFile, mode: HashMode) void {
+    hashed_file.failure = hashFileFallible(dir, hashed_file, mode);
 }
 
 fn workerDeleteFile(dir: fs.Dir, deleted_file: *DeletedFile) void {
     deleted_file.failure = deleteFileFallible(dir, deleted_file);
 }
 
-fn hashFileFallible(dir: fs.Dir, hashed_file: *HashedFile) HashedFile.Error!void {
+fn hashFileFallible(dir: fs.Dir, hashed_file: *HashedFile, mode: HashMode) HashedFile.Error!void {
     var buf: [8000]u8 = undefined;
     var hasher = Package.Hash.Algo.init(.{});
     hasher.update(hashed_file.normalized_path);
@@ -1667,9 +1679,9 @@ fn hashFileFallible(dir: fs.Dir, hashed_file: *HashedFile) HashedFile.Error!void
                 if (bytes_read == 0) break;
                 file_size += bytes_read;
                 hasher.update(buf[0..bytes_read]);
-                file_header.update(buf[0..bytes_read]);
+                if (mode == .fetch) file_header.update(buf[0..bytes_read]);
             }
-            if (file_header.isExecutable()) {
+            if (mode == .fetch and file_header.isExecutable()) {
                 try setExecutable(file);
             }
         },

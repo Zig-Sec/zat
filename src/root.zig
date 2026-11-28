@@ -5,6 +5,7 @@ pub const spdx = @import("spdx.zig");
 pub const vulnerability = @import("vulnerability.zig");
 
 test {
+    _ = @import("Fetch.zig");
     _ = PackageInfo;
     _ = InspectBuild;
     _ = cmd;
