@@ -169,15 +169,32 @@ pub fn fetchDependency(
     path_or_url: []const u8,
     node: std.Progress.Node,
     parent: ?*PackageInfo,
-) !struct { PackageInfo, []const []const u8 } {
+) !DependencyInfo {
     _ = arena;
+    return inspectPackage(.fetch, allocator, path_or_url, node, parent);
+}
 
+const DependencyInfo = struct { PackageInfo, []const []const u8 };
+const Operation = enum { fetch, hash_directory };
+
+pub fn hashDirectory(allocator: Allocator, path: []const u8) !PackageInfo.Package.Hash {
+    return inspectPackage(.hash_directory, allocator, path, .none, null);
+}
+
+fn inspectPackage(
+    comptime operation: Operation,
+    allocator: Allocator,
+    path_or_url: []const u8,
+    node: std.Progress.Node,
+    parent: ?*PackageInfo,
+) !switch (operation) {
+    .fetch => DependencyInfo,
+    .hash_directory => PackageInfo.Package.Hash,
+} {
     var node2 = node.start(path_or_url, 0);
     defer node2.end();
 
     const color: Color = .auto;
-    const override_global_cache_dir: ?[]const u8 = try std.zig.EnvVar.ZIG_GLOBAL_CACHE_DIR.get(allocator);
-    defer if (override_global_cache_dir) |over| allocator.free(over);
     const work_around_btrfs_bug = builtin.os.tag == .linux and
         std.zig.EnvVar.ZIG_BTRFS_WORKAROUND.isSet();
 
@@ -188,27 +205,29 @@ pub fn fetchDependency(
     var http_client: std.http.Client = .{ .allocator = allocator };
     defer http_client.deinit();
 
-    try http_client.initDefaultProxies(allocator);
+    if (operation == .fetch) try http_client.initDefaultProxies(allocator);
     //defer {
     //    http_client.connection_pool.deinit(allocator);
     //    http_client.deinit();
     //}
 
-    var global_cache_directory: Directory = l: {
-        const p = override_global_cache_dir orelse try resolveGlobalCacheDir(allocator);
-        break :l .{
-            .handle = try fs.cwd().makeOpenPath(p, .{}),
-            .path = p,
-        };
+    const cache_path: ?[]u8 = if (operation == .fetch) try resolveGlobalCacheDir(allocator) else null;
+    defer if (cache_path) |path| allocator.free(path);
+    const global_cache_directory: Directory = if (cache_path) |path| .{
+        .handle = try fs.cwd().makeOpenPath(path, .{}),
+        .path = path,
+    } else .{
+        .handle = fs.cwd(),
+        .path = null,
     };
-    defer global_cache_directory.closeAndFree(allocator);
+    defer if (cache_path != null) global_cache_directory.handle.close();
 
     var job_queue: PackageInfo.Package.Fetch.JobQueue = .{
         .http_client = &http_client,
         .thread_pool = &thread_pool,
         .global_cache = global_cache_directory,
         .recursive = false,
-        .read_only = false,
+        .read_only = operation == .hash_directory,
         .debug_hash = false,
         .work_around_btrfs_bug = work_around_btrfs_bug,
         .mode = .all,
@@ -244,6 +263,18 @@ pub fn fetchDependency(
         //.module = null,
     };
     defer fetch.deinit();
+
+    if (operation == .hash_directory) {
+        fetch.runLocalHash(path_or_url) catch |err| {
+            if (err == error.FetchFailed) {
+                const errors = try fetch.error_bundle.toOwnedBundle("");
+                defer errors.deinit(allocator);
+                errors.renderToStdErr(color.renderOptions());
+            }
+            return err;
+        };
+        return fetch.computedPackageHash();
+    }
 
     fetch.run() catch |err| switch (err) {
         error.OutOfMemory => fatal("out of memory", .{}),
@@ -319,4 +350,40 @@ pub fn resolveGlobalCacheDir(allocator: Allocator) ![]u8 {
 
 pub fn genFingerprint(name: []const u8, id: u32) u64 {
     return @as(u64, @intCast(std.hash.Crc32.hash(name))) << 32 | id;
+}
+
+test "local package hash honors manifest paths without removing files" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(path);
+
+    try tmp.dir.writeFile(.{ .sub_path = "build.zig.zon", .data =
+        \\.{
+        \\    .name = .zat,
+        \\    .version = "0.1.0",
+        \\    .fingerprint = 0x8da9db57279b8109,
+        \\    .paths = .{ "build.zig.zon", "included.txt" },
+        \\}
+    });
+    try tmp.dir.writeFile(.{ .sub_path = "included.txt", .data = "original" });
+    try tmp.dir.writeFile(.{ .sub_path = "excluded.txt", .data = "excluded" });
+    const original = try hashDirectory(allocator, path);
+    // Zig 0.15.1 fetch reports this hash for an archive of the same fixture.
+    try std.testing.expectEqualStrings(
+        "zat-0.1.0-CYGbJ5AAAACg_JWZb2FxPdNjuaSeNipyNNFevSKm2qm3",
+        original.toSlice(),
+    );
+
+    try tmp.dir.writeFile(.{ .sub_path = "excluded.txt", .data = "changed" });
+    const unchanged = try hashDirectory(allocator, path);
+    try std.testing.expectEqualStrings(original.toSlice(), unchanged.toSlice());
+    const contents = try tmp.dir.readFileAlloc(allocator, "excluded.txt", 32);
+    defer allocator.free(contents);
+    try std.testing.expectEqualStrings("changed", contents);
+
+    try tmp.dir.writeFile(.{ .sub_path = "included.txt", .data = "modified" });
+    const modified = try hashDirectory(allocator, path);
+    try std.testing.expect(!std.mem.eql(u8, original.toSlice(), modified.toSlice()));
 }

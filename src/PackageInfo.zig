@@ -3,7 +3,7 @@ const Allocator = std.mem.Allocator;
 
 pub const Package = @import("PackageInfo/Package.zig");
 
-const Components = @import("root.zig").InspectBuild.injected.zat.Components;
+const Components = @import("InspectBuild.zig").injected.zat.Components;
 
 pub const PackageInfo = @This();
 

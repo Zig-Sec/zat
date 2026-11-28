@@ -2,6 +2,7 @@ const std = @import("std");
 const clap = @import("clap");
 
 const root = @import("root.zig");
+const Fetch = @import("Fetch.zig");
 
 var stdout_buffer: [1024]u8 = undefined;
 var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
@@ -28,6 +29,7 @@ pub fn main() !void {
         \\--audit                  Audit a package
         \\--release                Create a new release for a package
         \\--graph                  Create a dependency graph
+        \\--package-hash <str>     Hash a local package directory without fetching
         \\--inspect-build          Inspect the components defined by the build script
         \\--major                  Major release
         \\--minor                  Minor release
@@ -58,7 +60,10 @@ pub fn main() !void {
     };
     defer res.deinit();
 
-    if (res.args.audit != 0) {
+    if (res.args.@"package-hash") |path| {
+        const hash = try Fetch.hashDirectory(allocator, path);
+        try stdout.print("{s}\n", .{hash.toSlice()});
+    } else if (res.args.audit != 0) {
         //try root.cmd.audit.cmdAudit(allocator, arena, res.args);
     } else if (res.args.release != 0) {
         //try root.release.cmdNewRelease(allocator, arena, res.args);
@@ -119,6 +124,7 @@ const help_text =
     \\Commands:
     \\ -h, --help                                  Display this help and exit
     \\ --graph                                     Create a dependency graph
+    \\ --package-hash <path>                       Hash a local package directory without fetching
     \\ --audit                                     Audit the given package
     \\ --sbom                                      Generate a SBOM for a package
     \\ --inspect-build                             Inspect the components of the build script
