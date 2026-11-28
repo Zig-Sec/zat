@@ -267,7 +267,7 @@ fn inspectPackage(
     if (operation == .hash_directory) {
         fetch.runLocalHash(path_or_url) catch |err| {
             if (err == error.FetchFailed) {
-                const errors = try fetch.error_bundle.toOwnedBundle("");
+                var errors = try fetch.error_bundle.toOwnedBundle("");
                 defer errors.deinit(allocator);
                 errors.renderToStdErr(color.renderOptions());
             }
